@@ -1,0 +1,118 @@
+-- Run the entire statement after migrations 019 and 020. Two registered Auth users required.
+-- All clinics, profiles, preferences, sources and receipts created/edited by this test roll back.
+do $inbox_test$
+declare qa_user_ids uuid[];v_clinic uuid:=gen_random_uuid();v_other uuid:=gen_random_uuid();v_role uuid:=gen_random_uuid();v_other_role uuid:=gen_random_uuid();v_patient uuid;v_patient2 uuid;v_patient3 uuid;v_other_patient uuid;
+ v_appointment uuid:=gen_random_uuid();v_disabled uuid:=gen_random_uuid();v_personal uuid:=gen_random_uuid();v_other_appointment uuid:=gen_random_uuid();
+ v_admin name:=current_user;v_checks integer:=0;v_data jsonb;v_prefs jsonb;v_hours jsonb;v_cfg public.clinic_notification_settings;v_item uuid;v_foreign_item uuid;v_unread_item uuid;v_read_at timestamptz;v_ids uuid[];
+begin
+ select array_agg(account.id) into qa_user_ids from(select id from auth.users where not coalesce(is_anonymous,false) order by created_at,id limit 2) account;
+ if coalesce(cardinality(qa_user_ids),0)<2 then raise exception 'Se requieren dos cuentas registradas en Auth.';end if;
+ begin
+  insert into public.profiles(id,full_name,account_notifications) values(qa_user_ids[1],'QA inbox owner','{"citas":true,"agenda":true,"pacientes":true,"equipo":true}'),(qa_user_ids[2],'QA inbox member','{"citas":true,"agenda":true,"pacientes":true,"equipo":true}') on conflict(id) do update set account_notifications=excluded.account_notifications;
+  insert into public.clinics(id,owner_id,name) values(v_clinic,qa_user_ids[1],'QA inbox'),(v_other,qa_user_ids[2],'QA other inbox');
+  insert into public.clinic_roles(id,clinic_id,name,permissions) values(v_role,v_clinic,'QA agenda',array['agenda']),(v_other_role,v_other,'QA owner','{}');
+  insert into public.clinic_memberships(clinic_id,user_id,role_id) values(v_clinic,qa_user_ids[2],v_role),(v_other,qa_user_ids[2],v_other_role);
+  -- The appointment RPC requires a membership even for its owner dentist.
+  insert into public.clinic_roles(clinic_id,name,permissions) values(v_clinic,'QA owner',array['agenda','pacientes']) returning id into v_item;
+  insert into public.clinic_memberships(clinic_id,user_id,role_id) values(v_clinic,qa_user_ids[1],v_item);
+  insert into public.clinic_team(clinic_id,user_id,name,specialty,email,can_attend) values(v_clinic,qa_user_ids[1],'QA Dentist','Odontología','',true),(v_other,qa_user_ids[2],'QA Other Dentist','Odontología','',true);
+  select jsonb_agg(jsonb_build_object('day',day_name,'open',true,'from','09:00','to','18:00') order by position) into v_hours from unnest(array['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo']) with ordinality as days(day_name,position);
+  perform set_config('request.jwt.claim.sub',qa_user_ids[1]::text,true);perform set_config('request.jwt.claims',json_build_object('sub',qa_user_ids[1],'role','authenticated','is_anonymous',false)::text,true);execute 'set local role authenticated';
+  perform public.save_clinic_settings(v_clinic,'QA inbox','','',v_hours,30,0,null,null,1);
+  v_prefs:=jsonb_set(private.default_clinic_notifications(),'{internal,paciente}','true');
+  select * into v_cfg from public.save_clinic_notification_settings(v_clinic,v_prefs,0);
+  v_patient:=public.save_patient(v_clinic,'Paciente Avisos','',null,'','','','pendiente',null,'qa-inbox-patient');
+  v_data:=public.get_clinic_inbox(v_clinic);
+  if (v_data->>'unread')::integer is distinct from 1 or v_data->'items'->0->>'kind'<>'patient_created' then raise exception 'FAIL: patient event';end if;v_checks:=v_checks+1;
+  perform public.save_patient(v_clinic,'Paciente Avisos','',null,'','','','pendiente',null,'qa-inbox-patient');
+  if (public.get_clinic_inbox(v_clinic)->>'unread')::integer<>1 then raise exception 'FAIL: patient retry';end if;v_checks:=v_checks+1;
+  perform public.save_clinic_appointment(v_clinic,v_appointment,v_patient,qa_user_ids[1],'2030-01-07','09:00',30,'pendiente','Control','PRIVATE clinical note',null,0);
+  execute format('set local role %I',v_admin);
+  if(select count(*) from public.clinic_inbox where clinic_id=v_clinic)<>3 then raise exception 'FAIL: permission-filtered fanout and owner deduplication';end if;
+  select id into v_foreign_item from public.clinic_inbox where clinic_id=v_clinic and recipient_id=qa_user_ids[2] and kind='appointment_created';
+  execute 'set local role authenticated';v_checks:=v_checks+1;
+  perform public.save_clinic_appointment(v_clinic,v_appointment,v_patient,qa_user_ids[1],'2030-01-07','09:00',30,'pendiente','Control','PRIVATE clinical note',null,0);
+  if(select count(*) from public.clinic_inbox where clinic_id=v_clinic)<>2 then raise exception 'FAIL: appointment retry';end if;v_checks:=v_checks+1;
+  perform public.cancel_clinic_appointment(v_clinic,v_appointment,'PRIVATE cancellation reason',1);
+  if (public.get_clinic_inbox(v_clinic)->>'unread')::integer<>3 then raise exception 'FAIL: cancellation event';end if;v_checks:=v_checks+1;
+  perform public.cancel_clinic_appointment(v_clinic,v_appointment,'PRIVATE cancellation reason',1);
+  if(select count(*) from public.clinic_inbox where clinic_id=v_clinic)<>3 then raise exception 'FAIL: cancellation retry';end if;v_checks:=v_checks+1;
+  v_data:=public.get_clinic_inbox(v_clinic);
+  if v_data::text like '%PRIVATE%' or exists(select 1 from jsonb_array_elements(v_data->'items') item where item ?| array['notes','treatment','phone','email','recipient_id','cancellation_reason']) then raise exception 'FAIL: minimal projection';end if;v_checks:=v_checks+1;
+  select id into v_item from public.clinic_inbox where clinic_id=v_clinic and kind='patient_created';
+  select id into v_unread_item from public.clinic_inbox where clinic_id=v_clinic and kind='appointment_created';
+  v_data:=public.mark_clinic_inbox_read(v_clinic,array[v_item]);
+  if (v_data->>'unread')::integer<>2 or jsonb_array_length(v_data->'items')<>3 or exists(select 1 from jsonb_array_elements(v_data->'items') item where not exists(select 1 from public.clinic_inbox own where own.id=(item->>'id')::uuid)) then raise exception 'FAIL: own receipt and definer return isolation';end if;v_checks:=v_checks+1;
+  select read_at into v_read_at from public.clinic_inbox where id=v_item;
+  perform public.mark_clinic_inbox_read(v_clinic,array[v_item]);
+  if v_read_at is null or(select read_at from public.clinic_inbox where id=v_item) is distinct from v_read_at then raise exception 'FAIL: idempotent receipt retry';end if;v_checks:=v_checks+1;
+  begin insert into public.clinic_inbox(clinic_id,recipient_id,kind,source_id,source_revision,patient_id) values(v_clinic,qa_user_ids[1],'patient_created',v_patient,1,v_patient);raise exception 'FAIL: fabricated inbox item';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  begin update public.clinic_inbox set read_at=now() where id=v_unread_item;raise exception 'FAIL: direct mark';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  begin delete from public.clinic_inbox where id=v_item;raise exception 'FAIL: direct delete';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  begin perform public.mark_clinic_inbox_read(v_clinic,array[v_unread_item,v_foreign_item]);raise exception 'FAIL: foreign recipient mark';exception when insufficient_privilege then
+   if(select read_at from public.clinic_inbox where id=v_unread_item) is not null then raise exception 'FAIL: mixed batch atomicity';end if;v_checks:=v_checks+1;end;
+  begin perform public.mark_clinic_inbox_read(v_clinic,'{}');raise exception 'FAIL: empty IDs';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.mark_clinic_inbox_read(v_clinic,array[null::uuid]);raise exception 'FAIL: null item';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.mark_clinic_inbox_read(v_clinic,array_fill(v_item,array[51]));raise exception 'FAIL: oversized batch';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.mark_clinic_inbox_read(v_clinic,array[gen_random_uuid()]);raise exception 'FAIL: unknown item';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  v_prefs:=jsonb_set(v_prefs,'{internal,nueva}','false');select * into v_cfg from public.save_clinic_notification_settings(v_clinic,v_prefs,v_cfg.revision);
+  perform public.save_clinic_appointment(v_clinic,v_disabled,v_patient,qa_user_ids[1],'2030-01-07','10:00',30,'pendiente','Control','',null,0);
+  if(select count(*) from public.clinic_inbox where clinic_id=v_clinic)<>3 then raise exception 'FAIL: clinic preference disabled';end if;v_checks:=v_checks+1;
+  v_prefs:=jsonb_set(v_prefs,'{internal,nueva}','true');select * into v_cfg from public.save_clinic_notification_settings(v_clinic,v_prefs,v_cfg.revision);
+  execute format('set local role %I',v_admin);update public.profiles set account_notifications=jsonb_set(account_notifications,'{agenda}','false') where id=qa_user_ids[1];execute 'set local role authenticated';
+  perform public.save_clinic_appointment(v_clinic,v_personal,v_patient,qa_user_ids[1],'2030-01-07','11:00',30,'pendiente','Control','',null,0);
+  execute format('set local role %I',v_admin);
+  if exists(select 1 from public.clinic_inbox where source_id=v_personal and recipient_id=qa_user_ids[1]) or not exists(select 1 from public.clinic_inbox where source_id=v_personal and recipient_id=qa_user_ids[2]) then raise exception 'FAIL: personal agenda preference';end if;execute 'set local role authenticated';v_checks:=v_checks+1;
+  v_prefs:=jsonb_set(v_prefs,'{internal,cancelada}','false');select * into v_cfg from public.save_clinic_notification_settings(v_clinic,v_prefs,v_cfg.revision);
+  perform public.cancel_clinic_appointment(v_clinic,v_personal,'Cancelación QA',1);
+  execute format('set local role %I',v_admin);if exists(select 1 from public.clinic_inbox where source_id=v_personal and kind='appointment_cancelled') then raise exception 'FAIL: cancellation preference';end if;v_checks:=v_checks+1;
+  update public.clinic_roles set permissions=array['agenda','pacientes'] where id=v_role;
+  update public.profiles set account_notifications=jsonb_set(account_notifications,'{pacientes}','false') where id=qa_user_ids[2];execute 'set local role authenticated';
+  v_patient2:=public.save_patient(v_clinic,'Paciente Dos','',null,'','','','pendiente',null,'qa-inbox-patient-2');
+  execute format('set local role %I',v_admin);if exists(select 1 from public.clinic_inbox where source_id=v_patient2 and recipient_id=qa_user_ids[2]) then raise exception 'FAIL: personal patient preference disabled';end if;v_checks:=v_checks+1;
+  update public.profiles set account_notifications=jsonb_set(account_notifications,'{pacientes}','true') where id=qa_user_ids[2];execute 'set local role authenticated';
+  v_patient3:=public.save_patient(v_clinic,'Paciente Tres','',null,'','','','pendiente',null,'qa-inbox-patient-3');
+  execute format('set local role %I',v_admin);if(select count(*) from public.clinic_inbox where source_id=v_patient3)<>2 then raise exception 'FAIL: personal preference enabled';end if;v_checks:=v_checks+1;
+  perform set_config('request.jwt.claim.sub',qa_user_ids[2]::text,true);perform set_config('request.jwt.claims',json_build_object('sub',qa_user_ids[2],'role','authenticated','is_anonymous',false)::text,true);execute 'set local role authenticated';
+  v_data:=public.mark_clinic_inbox_read(v_clinic,array[v_foreign_item]);
+  if (v_data->>'unread')::integer<>3 or jsonb_array_length(v_data->'items')<>4 then raise exception 'FAIL: independent recipient reads';end if;v_checks:=v_checks+1;
+  execute format('set local role %I',v_admin);update public.clinic_roles set permissions='{}' where id=v_role;execute 'set local role authenticated';
+  v_data:=public.get_clinic_inbox(v_clinic);
+  if(v_data->>'unread')::integer<>0 or jsonb_array_length(v_data->'items')<>0 or exists(select 1 from public.clinic_inbox where clinic_id=v_clinic) then raise exception 'FAIL: live revoked permissions';end if;v_checks:=v_checks+1;
+  begin perform public.mark_clinic_inbox_read(v_clinic,array[v_foreign_item]);raise exception 'FAIL: revoked mark';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  execute format('set local role %I',v_admin);delete from public.clinic_memberships where clinic_id=v_clinic and user_id=qa_user_ids[2];execute 'set local role authenticated';
+  begin perform public.get_clinic_inbox(v_clinic);raise exception 'FAIL: removed member';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  v_data:=public.get_clinic_inbox(v_other);if(v_data->>'unread')::integer<>0 or jsonb_array_length(v_data->'items')<>0 then raise exception 'FAIL: own other clinic';end if;v_checks:=v_checks+1;
+  execute format('set local role %I',v_admin);perform set_config('request.jwt.claim.sub',qa_user_ids[1]::text,true);perform set_config('request.jwt.claims',json_build_object('sub',qa_user_ids[1],'role','authenticated','is_anonymous',false)::text,true);execute 'set local role authenticated';
+  begin perform public.get_clinic_inbox(v_other);raise exception 'FAIL: outsider clinic read';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  begin perform public.mark_clinic_inbox_read(v_other,array[v_item]);raise exception 'FAIL: cross clinic mark';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  execute format('set local role %I',v_admin);perform set_config('request.jwt.claim.sub','',true);perform set_config('request.jwt.claims','{"role":"anon"}',true);execute 'set local role anon';
+  begin perform public.get_clinic_inbox(v_clinic);raise exception 'FAIL: anonymous read';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  begin perform public.mark_clinic_inbox_read(v_clinic,array[v_item]);raise exception 'FAIL: anonymous mark';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  execute format('set local role %I',v_admin);perform set_config('request.jwt.claim.sub',qa_user_ids[2]::text,true);perform set_config('request.jwt.claims',json_build_object('sub',qa_user_ids[2],'role','authenticated','is_anonymous',false)::text,true);execute 'set local role authenticated';
+  perform public.save_clinic_settings(v_other,'QA other inbox','','',v_hours,30,0,null,null,1);
+  v_other_patient:=public.save_patient(v_other,'Paciente Otra','',null,'','','','pendiente',null,'qa-inbox-other');
+  perform public.save_clinic_appointment(v_other,v_other_appointment,v_other_patient,qa_user_ids[2],'2030-01-07','09:00',30,'pendiente','Control','',null,0);
+  v_data:=public.get_clinic_inbox(v_other);if(v_data->>'unread')::integer<>1 or v_data->'items'->0->>'kind'<>'appointment_created' then raise exception 'FAIL: default clinic rules';end if;v_checks:=v_checks+1;
+  -- Complete the active appointment already created above. New appointments
+  -- cannot start completed; completing one must not create another inbox event.
+  perform public.save_clinic_appointment(v_other,v_other_appointment,v_other_patient,qa_user_ids[2],'2030-01-07','09:00',30,'completada','Control','',null,1);
+  if(public.get_clinic_inbox(v_other)->>'unread')::integer<>1 or (select status from public.clinic_appointments where id=v_other_appointment) is distinct from 'completada' then raise exception 'FAIL: completing an active appointment without another notice';end if;v_checks:=v_checks+1;
+  execute format('set local role %I',v_admin);
+  begin insert into public.clinic_inbox(clinic_id,recipient_id,kind,source_id,source_revision,patient_id) values(v_other,qa_user_ids[2],'patient_created',v_patient,1,v_patient);raise exception 'FAIL: cross clinic source';exception when foreign_key_violation then v_checks:=v_checks+1;end;
+  insert into public.clinic_inbox(clinic_id,recipient_id,kind,source_id,source_revision,appointment_id)
+   select v_other,qa_user_ids[2],'appointment_created',v_other_appointment,generated.revision,v_other_appointment from generate_series(2,61) as generated(revision);
+  execute 'set local role authenticated';v_data:=public.get_clinic_inbox(v_other);
+  if jsonb_array_length(v_data->'items')<>50 or(v_data->>'unread')::integer<>61 then raise exception 'FAIL: bounded list and complete unread count';end if;v_checks:=v_checks+1;
+  select array_agg((item->>'id')::uuid) into v_ids from jsonb_array_elements(v_data->'items') item;
+  v_data:=public.mark_clinic_inbox_read(v_other,v_ids);
+  if(v_data->>'unread')::integer<>11 or(select count(*) from jsonb_array_elements(v_data->'items') item where item->>'read_at' is null)<>11 then raise exception 'FAIL: older unread notices remain reachable';end if;v_checks:=v_checks+1;
+  execute format('set local role %I',v_admin);
+  if v_checks<>36 then raise exception 'FAIL: incomplete tests (% of 36)',v_checks;end if;
+  raise exception using errcode='NQ020',message='Rollback successful inbox fixtures';
+ exception when sqlstate 'NQ020' then null;
+ end;
+ if exists(select 1 from public.clinics where id in(v_clinic,v_other)) then raise exception 'FAIL: fixture rollback';end if;
+ raise notice 'Clinic inbox RLS tests passed: % checks. Fixture and profile changes rolled back.',v_checks;
+end;
+$inbox_test$;

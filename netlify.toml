@@ -1,0 +1,9 @@
+[build]
+  command = "npm run build:web"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# Expo exports one HTML file per route (web.output = "static").
+# Netlify serves those routes directly; no catch-all rewrite to index.html.

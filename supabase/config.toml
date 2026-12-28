@@ -1,0 +1,10 @@
+[functions.invite-team-member]
+verify_jwt = false
+
+[auth]
+additional_redirect_urls = [
+  "http://localhost:8081/restablecer-clave",
+  "http://localhost:8081/confirmar-correo",
+  "http://localhost:8081/acceso-google",
+  "http://localhost:8081/aceptar-invitacion**",
+]

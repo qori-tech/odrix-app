@@ -1,0 +1,7 @@
+import {getSupabase} from './supabase';
+import {appointmentFromRow,appointmentPayload,type StoredAppointment} from './appointments-model';
+import type {Appointment} from '@/components/agenda-model';
+export async function listClinicAppointments(clinicId:string){const rows:StoredAppointment[]=[];for(let start=0;;start+=500){const{data,error}=await getSupabase().rpc('list_clinic_appointments',{p_clinic_id:clinicId}).order('date').order('id').range(start,start+499);if(error)throw error;const batch=data as StoredAppointment[];rows.push(...batch);if(batch.length<500)break;}return rows.map(appointmentFromRow);}
+export async function getAgendaPatients(clinicId:string){const{data,error}=await getSupabase().rpc('get_agenda_patients',{p_clinic_id:clinicId});if(error)throw error;return data as {id:string;name:string}[];}
+export async function saveClinicAppointment(clinicId:string,a:Appointment){const{data,error}=await getSupabase().rpc('save_clinic_appointment',appointmentPayload(clinicId,a)).single<StoredAppointment>();if(error)throw error;return appointmentFromRow(data);}
+export async function cancelClinicAppointment(clinicId:string,a:Appointment,reason:string){const{data,error}=await getSupabase().rpc('cancel_clinic_appointment',{p_clinic_id:clinicId,p_id:a.id,p_reason:reason.trim(),p_expected_revision:a.revision}).single<StoredAppointment>();if(error)throw error;return appointmentFromRow(data);}

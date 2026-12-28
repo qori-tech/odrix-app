@@ -30,8 +30,10 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
-.env*.local
+# environment files; only the empty public example is versioned
+.env
+.env.*
+!.env.example
 
 # typescript
 *.tsbuildinfo
@@ -41,3 +43,10 @@ example
 # generated native folders
 /ios
 /android
+
+/tmp/
+/dist-review/
+*.zip
+*.log
+/supabase/.temp/
+/supabase/.branches/

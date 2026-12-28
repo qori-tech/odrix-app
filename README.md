@@ -1,6 +1,6 @@
-# Welcome to your Expo app 👋
+# Odrix
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Aplicación web y móvil de gestión clínica, desarrollada con Expo y Supabase.
 
 ## Get started
 
@@ -54,3 +54,7 @@ Join our community of developers creating universal apps.
 
 - [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
 - [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+
+## Nombre de la aplicación
+
+La marca y el nombre de instalación son **Odrix**. Se conservan el slug de EAS `nego-app`, el paquete Android `com.clev200.negoapp` y el esquema de retorno `negoapp`, junto con los nombres de buckets, claves de sesión y trabajos programados de Supabase. Son identificadores internos vinculados a servicios existentes; cambiarlos requiere una migración independiente.

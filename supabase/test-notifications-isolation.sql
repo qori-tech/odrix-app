@@ -1,0 +1,72 @@
+-- Execute this entire statement after migration 019. Two existing registered Auth users required.
+-- All fixture data and preference changes roll back; no messages are sent.
+do $notification_test$
+declare qa_user_ids uuid[];v_clinic uuid:=gen_random_uuid();v_other uuid:=gen_random_uuid();v_role uuid:=gen_random_uuid();v_admin name:=current_user;v_checks integer:=0;
+ v_base jsonb;v_edited jsonb;v_saved public.clinic_notification_settings;
+begin
+ select array_agg(account.id) into qa_user_ids from(select id from auth.users where not coalesce(is_anonymous,false) order by created_at,id limit 2) account;
+ if coalesce(cardinality(qa_user_ids),0)<2 then raise exception 'Se requieren dos cuentas registradas en Auth.';end if;
+ begin
+  insert into public.clinics(id,owner_id,name) values(v_clinic,qa_user_ids[1],'QA notifications'),(v_other,qa_user_ids[2],'QA other notifications');
+  insert into public.clinic_roles(id,clinic_id,name,permissions) values(v_role,v_clinic,'QA notifications member','{}');
+  v_base:=private.default_clinic_notifications();v_edited:=jsonb_set(v_base,'{internal,paciente}','true');
+  perform set_config('request.jwt.claim.sub',qa_user_ids[1]::text,true);perform set_config('request.jwt.claims',json_build_object('sub',qa_user_ids[1],'role','authenticated','is_anonymous',false)::text,true);execute 'set local role authenticated';
+  select * into v_saved from public.get_clinic_notification_settings(v_clinic);
+  if v_saved.clinic_id is distinct from v_clinic or v_saved.revision is distinct from 0 or v_saved.preferences is distinct from v_base or exists(select 1 from public.clinic_notification_settings where clinic_id=v_clinic) then raise exception 'FAIL: initial defaults without writes';end if;v_checks:=v_checks+1;
+  select * into v_saved from public.save_clinic_notification_settings(v_clinic,v_base,0);
+  if v_saved.revision<>1 or v_saved.updated_by is distinct from qa_user_ids[1] then raise exception 'FAIL: create and actor';end if;v_checks:=v_checks+1;
+  select * into v_saved from public.save_clinic_notification_settings(v_clinic,v_base,0);
+  if v_saved.revision<>1 or(select count(*) from public.clinic_notification_versions where clinic_id=v_clinic)<>1 then raise exception 'FAIL: creation retry';end if;v_checks:=v_checks+1;
+  select * into v_saved from public.save_clinic_notification_settings(v_clinic,v_edited,1);
+  if v_saved.revision is distinct from 2 or v_saved.preferences is distinct from v_edited then raise exception 'FAIL: edit';end if;v_checks:=v_checks+1;
+  select * into v_saved from public.save_clinic_notification_settings(v_clinic,v_edited,1);
+  if v_saved.revision<>2 or(select count(*) from public.clinic_notification_versions where clinic_id=v_clinic)<>2 then raise exception 'FAIL: edit retry and audit';end if;v_checks:=v_checks+1;
+  begin perform public.save_clinic_notification_settings(v_clinic,v_base,1);raise exception 'FAIL: stale update';exception when serialization_failure then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,jsonb_set(v_base,'{reminderTime}','"3"'),2);raise exception 'FAIL: reminder time';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,jsonb_set(v_base,'{deadline}','"3"'),2);raise exception 'FAIL: deadline';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,v_base-'internal',2);raise exception 'FAIL: missing root field';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,v_base||'{"root":true}',2);raise exception 'FAIL: extra root field';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,jsonb_set(v_base,'{channels,root}','true'),2);raise exception 'FAIL: nested extra field';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,jsonb_set(v_base,'{internal,nueva}','"true"'),2);raise exception 'FAIL: boolean type';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,jsonb_set(v_base,'{reminderTime}','24'),2);raise exception 'FAIL: string type';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,jsonb_set(v_base,'{deadline}','"48"'),2);raise exception 'FAIL: deadline before reminder';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,jsonb_set(jsonb_set(v_base,'{channels,email}','false'),'{channels,whatsapp}','false'),2);raise exception 'FAIL: confirmation without channels';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,jsonb_set(v_base,'{channels,whatsapp}','false'),2);raise exception 'FAIL: WhatsApp mismatch';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin insert into public.clinic_notification_settings(clinic_id,preferences,revision) values(v_clinic,v_base,1);raise exception 'FAIL: direct insert';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  begin update public.clinic_notification_settings set preferences=v_base where clinic_id=v_clinic;raise exception 'FAIL: direct update';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  begin delete from public.clinic_notification_settings where clinic_id=v_clinic;raise exception 'FAIL: direct delete';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  begin update public.clinic_notification_versions set snapshot='{}' where clinic_id=v_clinic;raise exception 'FAIL: audit mutation';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  execute format('set local role %I',v_admin);perform set_config('request.jwt.claim.sub',qa_user_ids[2]::text,true);perform set_config('request.jwt.claims',json_build_object('sub',qa_user_ids[2],'role','authenticated','is_anonymous',false)::text,true);execute 'set local role authenticated';
+  if exists(select 1 from public.clinic_notification_settings where clinic_id=v_clinic) or exists(select 1 from public.clinic_notification_versions where clinic_id=v_clinic) then raise exception 'FAIL: outsider direct read';end if;v_checks:=v_checks+1;
+  begin perform public.get_clinic_notification_settings(v_clinic);raise exception 'FAIL: outsider RPC read';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,v_base,2);raise exception 'FAIL: outsider write';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  execute format('set local role %I',v_admin);insert into public.clinic_memberships(clinic_id,user_id,role_id) values(v_clinic,qa_user_ids[2],v_role);execute 'set local role authenticated';
+  begin perform public.get_clinic_notification_settings(v_clinic);raise exception 'FAIL: member without configuration read';exception when insufficient_privilege then
+   if exists(select 1 from public.clinic_notification_settings where clinic_id=v_clinic) then raise exception 'FAIL: unprivileged member direct read';end if;v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,v_base,2);raise exception 'FAIL: member without configuration write';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  execute format('set local role %I',v_admin);update public.clinic_roles set permissions=array['configuracion'] where id=v_role;execute 'set local role authenticated';
+  select * into v_saved from public.get_clinic_notification_settings(v_clinic);
+  if v_saved.revision<>2 then raise exception 'FAIL: permitted member read';end if;
+  select * into v_saved from public.save_clinic_notification_settings(v_clinic,v_base,2);
+  if v_saved.revision<>3 or v_saved.updated_by is distinct from qa_user_ids[2] or(select count(*) from public.clinic_notification_versions where clinic_id=v_clinic)<>3 then raise exception 'FAIL: permitted member edit';end if;v_checks:=v_checks+1;
+  execute format('set local role %I',v_admin);update public.clinic_roles set permissions='{}' where id=v_role;execute 'set local role authenticated';
+  begin perform public.get_clinic_notification_settings(v_clinic);raise exception 'FAIL: revoked read';exception when insufficient_privilege then null;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,v_edited,3);raise exception 'FAIL: revoked write';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  select * into v_saved from public.save_clinic_notification_settings(v_other,v_edited,0);
+  if v_saved.clinic_id<>v_other or v_saved.revision<>1 or exists(select 1 from public.clinic_notification_settings where clinic_id=v_clinic) then raise exception 'FAIL: independent clinic settings';end if;v_checks:=v_checks+1;
+  execute format('set local role %I',v_admin);perform set_config('request.jwt.claim.sub','',true);perform set_config('request.jwt.claims','{"role":"anon"}',true);execute 'set local role anon';
+  begin perform public.get_clinic_notification_settings(v_clinic);raise exception 'FAIL: anonymous read';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,v_base,3);raise exception 'FAIL: anonymous write';exception when insufficient_privilege then v_checks:=v_checks+1;end;
+  execute format('set local role %I',v_admin);perform set_config('request.jwt.claim.sub',qa_user_ids[1]::text,true);perform set_config('request.jwt.claims',json_build_object('sub',qa_user_ids[1],'role','authenticated','is_anonymous',false)::text,true);execute 'set local role authenticated';
+  begin perform public.save_clinic_notification_settings(v_clinic,'[]',3);raise exception 'FAIL: root array';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,v_base#-'{internal,nueva}',3);raise exception 'FAIL: nested missing field';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  begin perform public.save_clinic_notification_settings(v_clinic,null,3);raise exception 'FAIL: null preferences';exception when invalid_parameter_value then v_checks:=v_checks+1;end;
+  execute format('set local role %I',v_admin);
+  if v_checks<>33 then raise exception 'FAIL: incomplete checks (% of 33)',v_checks;end if;
+  raise exception using errcode='NQ019',message='Rollback successful notification fixtures';
+ exception when sqlstate 'NQ019' then null;
+ end;
+ if exists(select 1 from public.clinics where id in(v_clinic,v_other)) then raise exception 'FAIL: fixture rollback';end if;
+ raise notice 'Clinic notification RLS tests passed: % checks. Fixture changes rolled back.',v_checks;
+end;
+$notification_test$;

@@ -1,0 +1,5 @@
+import {getSupabase} from './supabase';
+import type {budgetPayload,paymentPayload,StoredBudget} from './finance-model';
+export async function listPatientBudgets(clinicId:string,patientId:string):Promise<StoredBudget[]>{const rows:StoredBudget[]=[];for(let start=0;;start+=200){const{data,error}=await getSupabase().rpc('get_patient_budgets',{p_clinic_id:clinicId,p_patient_id:patientId}).order('date',{ascending:false}).order('created_at',{ascending:false}).order('id').range(start,start+199);if(error)throw error;rows.push(...(data??[]));if(!data||data.length<200)return rows;}}
+export async function savePatientBudget(payload:ReturnType<typeof budgetPayload>):Promise<StoredBudget>{const{data,error}=await getSupabase().rpc('save_patient_budget',payload).single<StoredBudget>();if(error)throw error;return data;}
+export async function addPatientPayment(payload:ReturnType<typeof paymentPayload>):Promise<StoredBudget>{const{data,error}=await getSupabase().rpc('add_patient_payment',payload).single<StoredBudget>();if(error)throw error;return data;}

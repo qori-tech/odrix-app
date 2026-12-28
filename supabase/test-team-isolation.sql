@@ -1,0 +1,57 @@
+-- Run this complete statement after migration 015. Two existing CONFIRMED Auth email accounts are required.
+do $team_test$
+declare qa_user_ids uuid[];target_email text;c uuid:=gen_random_uuid();other_c uuid:=gen_random_uuid();admin_id uuid:=gen_random_uuid();reader_id uuid:=gen_random_uuid();foreign_id uuid:=gen_random_uuid();request_id uuid:=gen_random_uuid();administrator name:=current_user;checks integer:=0;saved public.clinic_team;data jsonb;
+begin
+ select array_agg(id) into qa_user_ids from(select id from auth.users where not coalesce(is_anonymous,false) and email is not null and email_confirmed_at is not null order by created_at,id limit 2) selected;
+ if coalesce(cardinality(qa_user_ids),0)<2 then raise exception 'Se requieren dos cuentas de correo confirmadas en Auth.';end if;
+ select account.email into target_email from auth.users as account where account.id=qa_user_ids[2];
+ begin
+  insert into public.clinics(id,owner_id,name) values(c,qa_user_ids[1],'QA team'),(other_c,qa_user_ids[2],'QA other team');
+  insert into public.clinic_roles(id,clinic_id,name,permissions) values(admin_id,c,'Administrador',array['equipo']), (reader_id,c,'Lector','{}'),(foreign_id,other_c,'Rol ajeno','{}');
+  insert into public.clinic_memberships(clinic_id,user_id,role_id) values(c,qa_user_ids[1],admin_id);
+  perform set_config('request.jwt.claim.sub',qa_user_ids[1]::text,true);perform set_config('request.jwt.claims',json_build_object('sub',qa_user_ids[1],'role','authenticated','is_anonymous',false)::text,true);execute 'set local role authenticated';
+  data:=public.list_clinic_team(c);if jsonb_array_length(data)<>1 or (data->0->>'revision')::integer<>0 or (data->0->>'can_attend')::boolean or data->0->>'availability'<>'ausente' then raise exception 'FAIL: future clinic safe defaults';end if;checks:=checks+1;
+  select * into saved from public.save_clinic_member(c,qa_user_ids[1],'Propietario QA','Odontología','', 'disponible',true,0);
+  if saved.revision<>1 or saved.updated_by is distinct from qa_user_ids[1] then raise exception 'FAIL: initialize owner directory';end if;checks:=checks+1;
+  select * into saved from public.add_clinic_member(c,request_id,target_email,reader_id,' Miembro  QA ',' Recepción ','+58 412 1234567','ausente',false);
+  if saved.user_id<>qa_user_ids[2] or saved.name<>'Miembro QA' or saved.specialty<>'Recepción' or saved.revision<>1 or not exists(select 1 from public.clinic_memberships where clinic_id=c and user_id=qa_user_ids[2] and role_id=reader_id) then raise exception 'FAIL: atomic member/access create';end if;checks:=checks+1;
+  perform public.add_clinic_member(c,request_id,target_email,reader_id,'Miembro QA','Recepción','+58 412 1234567','ausente',false);
+  if(select count(*) from public.clinic_team_events where clinic_id=c)<>2 or jsonb_array_length(public.list_clinic_team(c))<>2 then raise exception 'FAIL: add retry';end if;checks:=checks+1;
+  begin perform public.add_clinic_member(c,request_id,target_email,admin_id,'Cambio','Recepción','','ausente',false);raise exception 'FAIL: changed committed request';exception when serialization_failure then checks:=checks+1;end;
+  begin perform public.add_clinic_member(c,gen_random_uuid(),target_email,reader_id,'Duplicado','Recepción','','ausente',false);raise exception 'FAIL: duplicate membership';exception when unique_violation then checks:=checks+1;end;
+  begin perform public.add_clinic_member(c,gen_random_uuid(),'missing-'||gen_random_uuid()::text||'@example.invalid',reader_id,'Inexistente','Recepción','','ausente',false);raise exception 'FAIL: unknown account';exception when sqlstate 'P0015' then checks:=checks+1;end;
+  begin perform public.save_clinic_member(c,qa_user_ids[2],'Miembro QA','Recepción','123','ausente',false,1);raise exception 'FAIL: invalid phone';exception when invalid_parameter_value then checks:=checks+1;end;
+  begin perform public.save_clinic_member(c,qa_user_ids[2],'Miembro QA','Recepción','','inventado',false,1);raise exception 'FAIL: invalid availability';exception when invalid_parameter_value then checks:=checks+1;end;
+  begin perform public.add_clinic_member(c,gen_random_uuid(),target_email,foreign_id,'Rol ajeno','Recepción','','ausente',false);raise exception 'FAIL: cross clinic role';exception when invalid_parameter_value then checks:=checks+1;end;
+  select * into saved from public.save_clinic_member(c,qa_user_ids[2],'Miembro editado','Odontología','','disponible',true,1);
+  if saved.revision<>2 or not saved.can_attend or saved.email<>lower(target_email) then raise exception 'FAIL: edit preserves identity';end if;checks:=checks+1;
+  perform public.save_clinic_member(c,qa_user_ids[2],'Miembro editado','Odontología','','disponible',true,1);
+  if(select count(*) from public.clinic_team_events where clinic_id=c)<>3 then raise exception 'FAIL: edit retry';end if;checks:=checks+1;
+  begin perform public.save_clinic_member(c,qa_user_ids[2],'Cambio antiguo','Odontología','','ausente',false,1);raise exception 'FAIL: stale edit';exception when serialization_failure then checks:=checks+1;end;
+  begin update public.clinic_team set name='Bypass' where clinic_id=c;raise exception 'FAIL: direct write';exception when insufficient_privilege then checks:=checks+1;end;
+  begin insert into public.clinic_memberships(clinic_id,user_id,role_id) values(other_c,qa_user_ids[1],foreign_id);raise exception 'FAIL: direct access create';exception when insufficient_privilege then checks:=checks+1;end;
+  begin update public.clinic_team_events set snapshot='{}' where clinic_id=c;raise exception 'FAIL: audit mutation';exception when insufficient_privilege then checks:=checks+1;end;
+  execute format('set local role %I',administrator);perform set_config('request.jwt.claim.sub',qa_user_ids[2]::text,true);perform set_config('request.jwt.claims',json_build_object('sub',qa_user_ids[2],'role','authenticated','is_anonymous',false)::text,true);execute 'set local role authenticated';
+  if jsonb_array_length(public.list_clinic_team(c))<>2 then raise exception 'FAIL: member read';end if;checks:=checks+1;
+  begin perform public.save_clinic_member(c,qa_user_ids[2],'No autorizado','Recepción','','ausente',false,2);raise exception 'FAIL: reader edit';exception when insufficient_privilege then checks:=checks+1;end;
+  begin perform public.add_clinic_member(c,gen_random_uuid(),target_email,reader_id,'No autorizado','Recepción','','ausente',false);raise exception 'FAIL: reader grant';exception when insufficient_privilege then checks:=checks+1;end;
+  execute format('set local role %I',administrator);update public.clinic_roles set permissions=array['equipo'] where id=reader_id;execute 'set local role authenticated';
+  select * into saved from public.save_clinic_member(c,qa_user_ids[2],'Gestor QA','Recepción','','consulta',false,2);
+  if saved.revision<>3 or saved.updated_by is distinct from qa_user_ids[2] or private.has_clinic_permission(c,'configuracion') or (select role_id from public.clinic_memberships where clinic_id=c and user_id=qa_user_ids[2])<>reader_id then raise exception 'FAIL: directory editor without escalation';end if;checks:=checks+1;
+  begin perform public.save_clinic_member(c,qa_user_ids[1],'Cambio propietario','Recepción','','ausente',false,1);raise exception 'FAIL: protected owner';exception when insufficient_privilege then checks:=checks+1;end;
+  begin perform public.add_clinic_member(c,gen_random_uuid(),target_email,admin_id,'Escalada','Recepción','','ausente',false);raise exception 'FAIL: team manager access grant';exception when insufficient_privilege then checks:=checks+1;end;
+  execute format('set local role %I',administrator);delete from public.clinic_memberships where clinic_id=c and user_id=qa_user_ids[2];execute 'set local role authenticated';
+  begin perform public.list_clinic_team(c);raise exception 'FAIL: outsider read';exception when insufficient_privilege then checks:=checks+1;end;
+  begin perform public.save_clinic_member(c,qa_user_ids[1],'Cambio ajeno','Recepción','','ausente',false,1);raise exception 'FAIL: outsider edit';exception when insufficient_privilege then checks:=checks+1;end;
+  execute format('set local role %I',administrator);perform set_config('request.jwt.claim.sub','',true);perform set_config('request.jwt.claims','{"role":"anon"}',true);execute 'set local role anon';
+  begin perform public.list_clinic_team(c);raise exception 'FAIL: anonymous read';exception when insufficient_privilege then checks:=checks+1;end;
+  execute format('set local role %I',administrator);
+  if(select count(*) from public.clinic_team_events where clinic_id=c)<>4 then raise exception 'FAIL: append-only audit';end if;checks:=checks+1;
+  if checks<>26 then raise exception 'FAIL: incomplete tests (% of 26)',checks;end if;
+  raise exception using errcode='NQ015',message='Revert successful team tests';
+ exception when sqlstate 'NQ015' then null;
+ end;
+ if exists(select 1 from public.clinics where id=c or id=other_c) then raise exception 'FAIL: fixtures remain';end if;
+ raise notice 'Clinic team RLS tests passed: % checks. Fixture writes rolled back.',checks;
+end;
+$team_test$;

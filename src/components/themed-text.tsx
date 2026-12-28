@@ -1,3 +1,4 @@
+import { appColor } from '@/components/app-colors';
 import { Platform, StyleSheet, Text, type TextProps } from 'react-native';
 
 import { Fonts, ThemeColor } from '@/constants/theme';
@@ -63,7 +64,7 @@ const styles = StyleSheet.create({
   linkPrimary: {
     lineHeight: 30,
     fontSize: 14,
-    color: '#3c87f7',
+    color: appColor('#3c87f7', 'text'),
   },
   code: {
     fontFamily: Fonts.mono,

@@ -1,0 +1,8 @@
+import type {ClinicRole} from '../components/role-model';
+export const ACCESS_PERMISSION_KEYS=['agenda','pacientes','tratamientos','equipo','pagos','bot','configuracion'] as const;
+export type StoredAccessRole={id:string;clinic_id:string;name:string;description:string;permissions:string[];revision:number;protected?:boolean};
+export type AccessMember={id:string;name:string;role_id:string;revision:number;is_owner:boolean};
+export type AccessSnapshot={roles:StoredAccessRole[];members:AccessMember[]};
+export function roleFromRow(row:StoredAccessRole):ClinicRole{return{id:row.id,name:row.name,description:row.description,permissions:Object.fromEntries(ACCESS_PERMISSION_KEYS.map(key=>[key,row.permissions.includes(key)])) as ClinicRole['permissions'],revision:row.revision,protected:!!row.protected};}
+export const rolePayload=(clinicId:string,role:ClinicRole)=>({p_clinic_id:clinicId,p_id:role.id,p_name:role.name.trim().replace(/\s+/g,' '),p_description:role.description.trim(),p_permissions:ACCESS_PERMISSION_KEYS.filter(key=>role.permissions[key]),p_expected_revision:role.revision??0});
+export function roleError(error:unknown){const code=(error as {code?:string})?.code;return code==='42501'?'Solo el propietario puede cambiar accesos. Su rol y su cuenta están protegidos.':code==='40001'?'El acceso cambió. Cierra el formulario y recarga los roles.':code==='23505'?'Ya existe un rol con ese nombre.':code==='22023'?'Revisa el nombre, descripción, permisos y rol seleccionado.':['PGRST202','PGRST205','42P01','42703'].includes(code??'')?'Falta activar la migración 014 de roles.':'No se pudo completar la operación. Revisa la conexión y reintenta.';}

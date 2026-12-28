@@ -1,21 +1,17 @@
-import { useEffect, useState } from 'react';
-import { useColorScheme as useRNColorScheme } from 'react-native';
+import { useSyncExternalStore } from 'react';
+import { Appearance } from 'react-native';
+
+const subscribe = (onChange: () => void) => {
+  const subscription = Appearance.addChangeListener(onChange);
+  return () => subscription.remove();
+};
+const getSnapshot = () => Appearance.getColorScheme();
+const getServerSnapshot = (): ReturnType<typeof Appearance.getColorScheme> => 'light';
 
 /**
- * To support static rendering, this value needs to be re-calculated on the client side for web
+ * Static HTML and its hydration start in light mode. React then reads and
+ * subscribes to the browser appearance without a synchronous effect update.
  */
 export function useColorScheme() {
-  const [hasHydrated, setHasHydrated] = useState(false);
-
-  useEffect(() => {
-    setHasHydrated(true);
-  }, []);
-
-  const colorScheme = useRNColorScheme();
-
-  if (hasHydrated) {
-    return colorScheme;
-  }
-
-  return 'light';
+  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
