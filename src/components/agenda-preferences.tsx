@@ -1,6 +1,6 @@
-import { useNativeTheme } from '@/components/native-theme';
-import { withMobileStyles } from '@/components/mobile-style-adapter';
 import { appColor } from '@/components/app-colors';
+import { withMobileStyles } from '@/components/mobile-style-adapter';
+import { useNativeTheme } from '@/components/native-theme';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { minutesOf, validTime, type ClinicSettings } from './clinic-settings';
@@ -51,7 +51,7 @@ export function AgendaPreferences({ draft, onChange, onEditHours }: { draft: Cli
 }
 const baseStyles = StyleSheet.create({
   grid: { width: '100%', maxWidth: 1440, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: 24 },
-  card: { flexBasis: 440, flexGrow: 1, flexShrink: 1, minWidth: 0, padding: 24, gap: 26, backgroundColor: appColor('#FFFFFF', 'surface'), borderWidth: 1, borderColor: appColor('#E4E4E7', 'border'), borderRadius: 16 },
+  card: { flexBasis: 450, flexGrow: 1, flexShrink: 1, minWidth: 0, padding: 24, gap: 26, backgroundColor: appColor('#FFFFFF', 'surface'), borderWidth: 1, borderColor: appColor('#E4E4E7', 'border'), borderRadius: 16 },
   heading: { flexDirection: 'row', alignItems: 'center', gap: 10 }, headingIcon: { width: 36, height: 36, borderRadius: 11, backgroundColor: appColor('#F1EEFF', 'surface'), justifyContent: 'center', alignItems: 'center' }, title: { fontFamily: 'Inter', fontSize: 15, fontWeight: '600', color: appColor('#18181B', 'text') }, label: { fontFamily: 'Inter', fontSize: 12, color: appColor('#71717A', 'text') }, caption: { fontFamily: 'Inter', fontSize: 10, color: appColor('#92929F', 'text'), lineHeight: 16 }, accent: { color: appColor('#6D5DFB', 'text'), fontWeight: '600' }, controlGroup: { gap: 12 },
   durationRow: { flexDirection: 'row', gap: 10 }, duration: { flex: 1, minHeight: 80, borderWidth: 1, borderColor: appColor('#E4E4E7', 'border'), borderRadius: 12, alignItems: 'center', justifyContent: 'center', gap: 3 }, durationHover: { backgroundColor: appColor('#F8F7FE', 'surface'), borderColor: appColor('#CFC9F7', 'border') }, durationActive: { backgroundColor: appColor('#F5F3FF', 'surface'), borderColor: appColor('#9E93FC', 'border') }, check: { position: 'absolute', top: 7, right: 7 }, durationNumber: { fontFamily: 'Inter', fontSize: 24, fontWeight: '600', letterSpacing: -0.7, color: appColor('#52525B', 'text') }, unit: { fontFamily: 'Inter', fontSize: 10, color: appColor('#92929F', 'text') },
   bufferRow: { flexDirection: 'row', borderRadius: 10, padding: 4, gap: 4, backgroundColor: appColor('#F3F2F7', 'surface') }, buffer: { flex: 1, minHeight: 36, borderRadius: 7, justifyContent: 'center', alignItems: 'center' }, bufferActive: { backgroundColor: appColor('#FFFFFF', 'surface'), boxShadow: '0 1px 4px rgba(24,24,27,0.06)' }, bufferText: { fontFamily: 'Inter', fontSize: 11, color: appColor('#71717A', 'text') },

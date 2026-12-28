@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { router, useLocalSearchParams } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useAuth } from '@/components/auth-provider';
-import { getSupabase } from '@/lib/supabase';
-import { validateNewPassword } from '@/lib/password-model';
 import { authErrorMessage } from '@/lib/auth-model';
+import { validateNewPassword } from '@/lib/password-model';
+import { getSupabase } from '@/lib/supabase';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 type Invitation = { id: string; clinic: string; role: string; email: string; status: string; expired: boolean };
 export default function AcceptInvitation({ invitationId, skipVerification=false }: { invitationId?:string; skipVerification?:boolean } = {}) {
